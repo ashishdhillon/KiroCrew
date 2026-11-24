@@ -11,6 +11,7 @@
   flagged for an account change, or one spawned under a looser ``agent.sandbox`` tier.
 * ``pool_claim`` -- the model checks a warm-pool claim makes before it switches the
   claimed process.
+* ``resume_cwd`` -- which recorded working directory a resumed session can start in.
 * ``get_or_create`` -- ``SessionAllocationService.get_or_create``: claim the live session
   for a key, or cold-start one.
 
