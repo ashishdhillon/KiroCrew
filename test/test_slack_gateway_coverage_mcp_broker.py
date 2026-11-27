@@ -547,6 +547,30 @@ class TestInitMcpGateway:
         assert orch._mcp_stub_servers_started == frozenset({"alpha-mcp"})
 
     @pytest.mark.asyncio
+    async def test_the_start_pass_withholds_crewmate_vault_launches_from_auto(self, tmp_path):
+        """The rewrite admits with ``auto`` but not a crewmate's ``secret://`` server."""
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.enabled = True
+        orch._cfg.mcp_gateway.stub_servers = ["alpha-mcp"]
+        manager = MagicMock()
+        manager.start = AsyncMock(return_value=True)
+        with (
+            patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
+            patch(
+                "kiro_crew.slack.gateway.rewrite_kwargs",
+                side_effect=_gateway_rewrite_inputs(tmp_path),
+            ),
+            patch("kiro_crew.mcp_gateway.folder_use.mate_vault_stems", return_value={"MATE_GH"}),
+            patch("kiro_crew.slack.gateway.rewrite_agents", return_value=(None, {})) as rewriter,
+            patch("kiro_crew.slack.gateway.GatewayManager", return_value=manager),
+        ):
+            await orch._init_mcp_gateway()
+
+        approvals = rewriter.call_args.kwargs["approvals"]
+        assert approvals.auto is True
+        assert approvals.auto_withheld == {"MATE_GH"}
+
+    @pytest.mark.asyncio
     async def test_the_ready_log_counts_the_served_set_not_the_configured_one(
         self, tmp_path, caplog
     ):

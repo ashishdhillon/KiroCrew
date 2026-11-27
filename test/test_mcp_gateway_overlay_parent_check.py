@@ -48,6 +48,42 @@ def _snapshot(root: Path, pattern: str = "unrelated.json") -> dict[str, str]:
     }
 
 
+def _last_runs_overlays() -> Path:
+    agents = config_dir() / "mcp-gateway" / "agents"
+    mates = mate_overlays.mate_overlay_dir(agents)
+    mates.mkdir(parents=True)
+    (agents / "a.json").write_text("{}", encoding="utf-8")
+    (mates / "m.json").write_text("{}", encoding="utf-8")
+    return agents
+
+
+def test_the_boot_moves_last_runs_overlays_aside_and_reclaims_them_after_the_bind():
+    """Last run's overlays name last run's stubs: one rename before the bind, a delete after."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    agents = _last_runs_overlays()
+    stubs = agents.parent / "stubs"
+    stubs.mkdir()
+
+    overlay_prune.set_aside_overlays(agents)
+
+    assert not agents.exists()
+    assert len(list(agents.parent.glob("agents.aside-*"))) == 1
+    overlay_prune.reclaim_set_aside_overlays(agents)
+    assert sorted(p.name for p in agents.parent.iterdir()) == ["stubs"]
+
+
+def test_the_in_place_drop_removes_every_agent_and_crewmate_overlay():
+    """The fallback for a folder that cannot be moved."""
+    from kiro_crew.mcp_gateway import overlay_prune
+
+    agents = _last_runs_overlays()
+
+    overlay_prune.drop_overlays(agents)
+
+    assert sorted(agents.rglob("*.json")) == []
+
+
 def _add_files(root: Path) -> None:
     """Files the pass did not write, in every folder it prunes."""
     for folder in PRUNED:

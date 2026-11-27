@@ -264,8 +264,20 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "method",
             "(self, approvals: 'LaunchApprovals') -> 'None'",
         ),
+        (
+            "_save_launch_approvals",
+            "async method",
+            "(self, approvals: 'LaunchApprovals') -> 'bool'",
+        ),
+        ("_retry_unsaved_launch_approvals", "async method", "(self) -> 'None'"),
         ("_publish_paused_share_note", "async method", "(self) -> 'None'"),
         ("_schedule_paused_share_note", "method", "(self) -> 'None'"),
+        ("_auto_share_mcp_servers", "async method", "(self) -> 'None'"),
+        (
+            "_watch_mcp_declarations",
+            "async method",
+            "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
+        ),
         (
             "_init_mcp_gateway",
             "async method",
