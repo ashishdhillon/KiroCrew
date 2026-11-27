@@ -422,7 +422,12 @@ def live_turn_route(state: object, session_key: str | None) -> bool | None:
 
 
 async def kas_crew_signin_ready(
-    session_key: str | None, live_route: bool | None = None, *, config: object = None
+    session_key: str | None,
+    live_route: bool | None = None,
+    *,
+    config: object = None,
+    fresh: bool = True,
+    pod_refusal: list[str] | None = None,
 ) -> bool:
     """True when the turn on *session_key* needs no kiro-cli and Crew's sign-in can serve it.
 
@@ -439,10 +444,15 @@ async def kas_crew_signin_ready(
     ready), so the authority is what the engine will ask Crew for:
     :class:`~kiro_crew.auth.provider.KasAuthProvider` resolves it from the vault
     and refreshes it under the identity's lock, the same call that answers the
-    engine's ``_kiro/auth/getAccessToken``. A rejected or unattemptable refresh,
-    or no stored identity, answers False, so a destructive rerun is still
-    refused before history is rewritten. Fresh on every call: there is no latch
-    to go stale. Never raises.
+    engine's ``_kiro/auth/getAccessToken``. With no stored identity, a bundle pod
+    given its host's socket asks the host for a token instead. A rejected or
+    unattemptable refresh, or an unavailable host sign-in, answers False, so a
+    destructive rerun is still refused before history is rewritten. Fresh on
+    every call; only a caller that rewrites no history passes ``fresh=False``, which
+    lets a recent host lend answer (``pod_host_sign_in.READY_CACHE_SECS``) instead
+    of asking the host for a token each turn. When that host refuses, the reason is
+    appended to *pod_refusal*: the turn is on the bundle and needs the host's
+    sign-in, so no kiro-cli sign-in can serve it either. Never raises.
     """
     from kiro_crew import workload_identity
 
@@ -463,9 +473,23 @@ async def kas_crew_signin_ready(
         # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must
         # not load on the handlers' import path (see kiro_crew.acp.kas_host_auth).
         from kiro_crew.auth.bridge import default_token_store
-        from kiro_crew.auth.provider import KasAuthProvider
+        from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
 
-        await KasAuthProvider(default_token_store(), allow_env_api_key=False).current()
+        try:
+            await KasAuthProvider(default_token_store(), allow_env_api_key=False).current()
+        except NotAuthenticated:
+            from kiro_crew import pod_host_sign_in
+
+            # An empty vault spawns no Crew-owned relay, and a sign-out retires a
+            # live one, so this turn is on the bundle: a pod given its host's
+            # socket asks the host.
+            if not pod_host_sign_in.active():
+                raise
+            if await asyncio.to_thread(pod_host_sign_in.ready, fresh=fresh):
+                return True
+            if pod_refusal is not None:
+                pod_refusal.append(pod_host_sign_in.last_refusal())
+            return False
     except Exception as exc:  # noqa: BLE001 - an unusable sign-in is not ready
         # Type only: a refresh error's message can carry response bytes.
         logger.debug("Kiro readiness: Crew sign-in cannot serve the turn (%s)", type(exc).__name__)
@@ -601,14 +625,16 @@ async def kas_turn_verdict(
     may_replace: bool = True,
     live_dead: Callable[[], Awaitable[bool]] | None = None,
     live_machine: object = None,
+    fresh: bool = True,
 ) -> tuple[str, str]:
     """Who authorizes the turn on *session_key*, and whether it may start, with the
     text a refusal answers (``""`` for the other verdicts).
 
     * :data:`KAS_TURN_REFUSED`: the turn runs on KAS while the stored sign-in is on
       an edition's own start URL, or under a KAS machine mode the spawn refuses
-      (``crew_client`` preview). The caller answers 503 before any history is cut;
-      kiro-cli is never asked.
+      (``crew_client`` preview), or a pod's bundle turn whose host refused to lend
+      its sign-in. The caller answers 503 before any history is cut; kiro-cli is
+      never asked.
     * :data:`KAS_TURN_READY`: machine mode serves the turn, or
       :func:`kas_crew_signin_ready`.
     * :data:`KAS_TURN_NOT_KAS_ROUTE`: every other turn, which the kiro-cli gate
@@ -620,7 +646,8 @@ async def kas_turn_verdict(
     *live_machine*, the machine settings the live process was started with, and
     *live_dead*, asked only under an edition sign-in or machine mode: a dead provider
     is replaced from the config (``SessionManager.get_or_create``), so its route,
-    backend and settings do not name the turn. Never raises.
+    backend and settings do not name the turn. *fresh* goes to
+    :func:`kas_crew_signin_ready`. Never raises.
     """
     # Asked whatever the live process is: a live relay session (``live_route`` False)
     # can still be replaced by a rerun's new spawn, which refuses this sign-in.
@@ -646,8 +673,15 @@ async def kas_turn_verdict(
             )
             if verdict is not None:
                 return verdict
-    if await kas_crew_signin_ready(session_key, live_route, config=config):
+    pod_refusal: list[str] = []
+    if await kas_crew_signin_ready(
+        session_key, live_route, config=config, fresh=fresh, pod_refusal=pod_refusal
+    ):
         return KAS_TURN_READY, ""
+    if pod_refusal:
+        # A pod's bundle turn on its host's lent sign-in: the host refused, and
+        # the engine asks nothing else, so kiro-cli's sign-in must not pass it.
+        return KAS_TURN_REFUSED, pod_refusal[0]
     return KAS_TURN_NOT_KAS_ROUTE, ""
 
 
@@ -845,6 +879,7 @@ async def reject_if_kiro_unverified(
     session_key: str | None = None,
     turn_reuses_session: bool = True,
     may_keep_live_process: bool = False,
+    rewrites_history: bool = True,
 ) -> web.Response | None:
     """Return 503 for the endpoints that must fail closed on a stale latch.
 
@@ -911,6 +946,12 @@ async def reject_if_kiro_unverified(
     slot lock. Both routes must then serve the turn, so a live process Crew's
     sign-in does not serve keeps the kiro-cli gate, and otherwise the configured route is
     judged.
+
+    *rewrites_history* is False only for a turn that cuts no persisted history
+    (``/v1/chat/completions``, ``/v1/responses``): a pod's borrowed host sign-in
+    may then be answered from a recent lend, so a turn per request does not spend
+    the host's rate budget the engine's own token requests need. A destructive
+    rerun keeps the default and asks the host fresh before its mutation.
     """
 
     state = request.app.get("state")
@@ -935,6 +976,7 @@ async def reject_if_kiro_unverified(
             may_replace=not turn_reuses_session or may_keep_live_process,
             live_dead=lambda: _live_provider_dead(state, session_key),
             live_machine=live_machine,
+            fresh=rewrites_history,
         )
         if verdict == KAS_TURN_READY:
             _clear_refusal_warning()
