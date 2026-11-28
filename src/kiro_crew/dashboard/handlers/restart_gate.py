@@ -64,10 +64,12 @@ class _GateBody:
 
 
 async def api_restart_when_idle(request: web.Request) -> web.Response:
-    """POST /api/restart/when-idle — ``{idle, turns, background, service_managed}``.
+    """POST /api/restart/when-idle — ``{idle, turns, background, idle_queued, service_managed}``.
 
     ``idle: true`` means nothing a restart would interrupt is running right now;
-    admission is left alone. ``idle: false`` carries the counts. The
+    admission is left alone. ``idle: false`` carries the counts. ``idle_queued``
+    counts the messages in the idle slot queues the census leaves out (a restart
+    hands them back whole), so they never make the answer busy. The
     optional body ``{"commit": true}`` makes an idle answer a promise: admission
     stays closed (paused and fenced) for the restart that follows, and the answer is
     ``idle: false`` when that could not be taken. ``{"release": true}`` reopens it.
@@ -188,6 +190,7 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         "idle": bool(idle),
         "turns": max(0, int(turns)),
         "background": max(0, int(background)),
+        "idle_queued": census.idle_queued,
         # Whether the service runs this gateway (its marker, or its unit's main
         # pid), so the CLI can tell that a service restart would reach it.
         "service_managed": service_managed,

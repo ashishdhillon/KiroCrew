@@ -12,7 +12,8 @@ Quiescent means ALL of:
   channel handlers, sub-agents, scripts and the TaskRunner
   (``GatewayOrchestrator._in_flight_work_counts``);
 * no channel message waits in a session queue and no dashboard slot has queued
-  sends;
+  sends, except an idle slot whose whole queue is saved for the boot to restore
+  and already waits for a person to send it;
 * no approval card waits for a person;
 * nobody typed into a chat (dashboard or channel) for ``QUIET_WINDOW_SECS``: an
   open conversation between turns reads as idle to the census, and a restart
@@ -111,6 +112,10 @@ class Quiescence:
     #: first (``work_holders.summarize``). Empty when nothing is counted. Read
     #: through :meth:`named_holders` only.
     holders: tuple[Holder, ...] = ()
+    #: Messages in the idle slot queues the census leaves out because a restart
+    #: hands them back whole (:func:`_carried_across_restart`).
+    #: Reported beside the counts, never part of :attr:`busy`.
+    idle_queued: int = 0
 
     @property
     def busy(self) -> int:
@@ -158,12 +163,20 @@ def _slot_items(state: Any) -> list[tuple[Any, Any]]:
 
 
 def queued_message_holders(orchestrator: Any) -> list[Holder]:
-    """Messages waiting behind a turn, by the session or slot they wait in.
+    """Messages waiting behind a turn, by the session or slot they wait in."""
+    return _queue_census(orchestrator)[0]
+
+
+def _queue_census(orchestrator: Any) -> tuple[list[Holder], int]:
+    """The queued-message holders, and how many messages the left-out idle slot queues hold.
 
     A source that cannot answer is one ``unreadable`` holder, so the answer
-    fails toward "not quiescent".
+    fails toward "not quiescent". A slot queue a restart hands back whole
+    (:func:`_carried_across_restart`) is no holder; its length goes into the
+    second value instead.
     """
     held: list[Holder] = []
+    carried = 0
     sessions = getattr(orchestrator, "sessions", None)
     state = getattr(orchestrator, "dashboard_state", None)
     slot_names = work_holders.slot_names(state)
@@ -185,17 +198,54 @@ def queued_message_holders(orchestrator: Any) -> list[Holder]:
             held = [Holder(work_holders.UNREADABLE, "channel queue")]
     for key, slot in _slot_items(state):
         try:
-            waiting = len(getattr(slot, "_queue", None) or ())
-            if waiting:
-                held.append(Holder(work_holders.QUEUED, str(key), count=waiting))
+            queue = list(getattr(slot, "_queue", None) or ())
+            if not queue:
+                continue
+            if _carried_across_restart(slot):
+                carried += len(queue)
+            else:
+                held.append(Holder(work_holders.QUEUED, str(key), count=len(queue)))
         except Exception:
             logger.warning("quiescence: slot queue count failed", exc_info=True)
             held.append(Holder(work_holders.UNREADABLE, "slot queue"))
-    return held
+    return held, carried
+
+
+def _carried_across_restart(slot: Any) -> bool:
+    """Whether a restart now would hand the slot's queue back whole.
+
+    True only for an idle slot (``running`` covers a live task and an admitted
+    one) whose every entry is on disk already and is a restored card nobody
+    chose (``is_held_queue_entry``): the boot restores it as the same cards. An
+    entry the durable bounds refuse, or a save still owed, would be lost, and
+    any other entry (a paused crew's send, a chosen card) would come back as a
+    restored card, which changes who sends it, so that queue still counts.
+    """
+    if (
+        getattr(slot, "running", True) is not False
+        or getattr(slot, "queue_persist_pending", True) is not False
+    ):
+        return False
+    # circular import: the dashboard package imports the gateway at load.
+    from kiro_crew.dashboard.slot_queue_repository import (
+        durable_queue_entries,
+        is_held_queue_entry,
+    )
+
+    # The writer persists from the slot's durable source (held steers first),
+    # so both checks read that list.
+    source = slot.durable_source()
+    if not all(is_held_queue_entry(e) for e in source):
+        return False
+    return len(durable_queue_entries(source)) == len(source)
 
 
 def queued_message_count(orchestrator: Any) -> int:
-    """Messages waiting behind a turn: channel session queues and dashboard slot queues."""
+    """Messages waiting behind a turn: channel session queues and dashboard slot queues.
+
+    An idle slot's saved queue that a restart hands back whole is left out
+    (:func:`_carried_across_restart`).
+    """
     return work_holders.total(queued_message_holders(orchestrator))
 
 
@@ -257,7 +307,7 @@ def assess(
     """
     moment = time.monotonic() if now is None else now
     turns, background = orchestrator._in_flight_work_counts()
-    waiting = queued_message_holders(orchestrator)
+    waiting, idle_queued = _queue_census(orchestrator)
     cards = pending_approval_holders(orchestrator)
     queued = work_holders.total(waiting)
     approvals = work_holders.total(cards)
@@ -288,6 +338,7 @@ def assess(
         quiet_window_secs=max(0.0, quiet_window_secs),
         settle_remaining_secs=settle_left,
         holders=holders,
+        idle_queued=idle_queued,
     )
 
 
