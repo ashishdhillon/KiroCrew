@@ -38,7 +38,8 @@ import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
 import RecoveryCard, { opensTurn, resolveInjectCard } from './RecoveryCard'
-import { SystemNoticeRow, isSystemNoticeRow } from './CompactionCard'
+import { SystemNoticeRow } from './CompactionCard'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
 import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
@@ -52,9 +53,10 @@ import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeede
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
-import WorkflowCompletionCard, { isWorkflowCompletionMessage } from './WorkflowCompletionCard'
+import WorkflowCompletionCard from './WorkflowCompletionCard'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from './subagentCompletion'
+import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
@@ -186,8 +188,9 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
-  /** Fix affordance for an `auth_required` row: deep-link to the Kiro sign-in
-   *  card in Settings. Omitted on a surface with no settings route. */
+  /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
+   *  row: the row then draws the Sign in strip, which opens the sign-in dialog
+   *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
   onOpenSignIn?: () => void
   /** True while Kiro's own sign-in works (`/api/kas-login`). The newest
    *  `kas_signed_out` row then offers Resume with the sign-in, since a

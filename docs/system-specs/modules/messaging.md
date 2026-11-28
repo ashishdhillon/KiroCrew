@@ -91,7 +91,7 @@ legacy metadata do not override a canonical execution.
 | `messaging/raster.py` | `sniff_raster_mime`: what counts as a raster, decided by leading bytes. Dependency-free (no `kiro_crew` imports) so both the inbound sniff and the outbound extractor can share it, and so app backends can too: `apps.backend_sdk.media` delegates to it ([app-kit-platform §40](app-kit-platform.md#40-the-backend-sdk-public-host-controls-for-an-apps-own-python-seam-level-7)), and a spawned backend reaches that name without loading the gateway's security stack only while this module imports nothing from `kiro_crew` |
 | `messaging/tables.py` | `render_tables` + the `off`/`cards`/`grid`/`native`/`auto` policy contract and `display_width` — outbound Markdown-table rendering for a target that shows a pipe table as literal pipes (stdlib-only, pure) |
 | `messaging/status_reactions.py` | `PhaseReactionLadder` plus the turn-status line (`format_turn_status`): debounced phase-to-emoji swapping over an injected `ReactionSink`, a stall watchdog, tool-to-phase classification, and `merge_phase_emojis` for a user's overrides. Owns no channel API and no emoji vocabulary |
-| `messaging/commands.py` | The channel-neutral half of the shared chat commands — `/stop`'s cancel + lock ordering (`stop_running_turn`), `/yolo`'s grant ladder (`run_yolo_command`), and the dashboard-link TTL vocabulary (`parse_dashboard_ttl` / `format_ttl`). Returns reply TEXT and takes no address of any kind; `stop_running_turn` is the one exception and sends through an injected `deliver`, because its compaction decline may only arm an escalation once the warning has landed. Also the path-independent keyword commands as one copy of their reply text — `spawn`/`bg`, `cron list|remove|pause|resume` (`cron list` marks a job whose run is executing, past any jitter wait, from its `cron-running/` marker, read off the loop), `task run|status|cancel`, each `(text, service) -> reply | None` where `None` means "not this command, keep routing" (the `spawn` and `cron`/`task` families are `async`, because their service touch is a task-store or cron-store write and every caller is a channel handler on the gateway loop — `_spawn_off_loop` prefers `SubagentManager.spawn_async`). NOT the runtime stats line: both channels call `Stats().summary()` directly, because a one-liner with no parsing and no service to duck-type gains nothing from a shared copy. `spawn_task_reply` / `cron_remove_all_reply` are the already-parsed forms a channel whose own grammar carries the prefix calls. The services are duck-typed under `TYPE_CHECKING` because `subagent` and `taskrunner` both reach `slack` transitively |
+| `messaging/commands.py` | The channel-neutral half of the shared chat commands — `/stop`'s cancel + lock ordering (`stop_running_turn`), `/yolo`'s grant ladder (`run_yolo_command`, which changes the grant only for the channel's owner: the caller passes `caller_is_owner` from `is_channel_owner`, the identity the channel's owner setting names, else its one allow-listed identity, else nobody; anyone may read the status), and the dashboard-link TTL vocabulary (`parse_dashboard_ttl` / `format_ttl`). Returns reply TEXT and takes no address of any kind; `stop_running_turn` is the one exception and sends through an injected `deliver`, because its compaction decline may only arm an escalation once the warning has landed. Also the path-independent keyword commands as one copy of their reply text — `spawn`/`bg`, `cron list|remove|pause|resume` (`cron list` marks a job whose run is executing, past any jitter wait, from its `cron-running/` marker, read off the loop), `task run|status|cancel`, each `(text, service) -> reply | None` where `None` means "not this command, keep routing" (the `spawn` and `cron`/`task` families are `async`, because their service touch is a task-store or cron-store write and every caller is a channel handler on the gateway loop — `_spawn_off_loop` prefers `SubagentManager.spawn_async`). NOT the runtime stats line: both channels call `Stats().summary()` directly, because a one-liner with no parsing and no service to duck-type gains nothing from a shared copy. `spawn_task_reply` / `cron_remove_all_reply` are the already-parsed forms a channel whose own grammar carries the prefix calls. The services are duck-typed under `TYPE_CHECKING` because `subagent` and `taskrunner` both reach `slack` transitively |
 | `messaging/command_table.py` | A slash-command channel's vocabulary as data: `CommandSpec` (name, help text, extra aliases), `match_command` (exact whole-message match, `/name` case-insensitive) and `build_help_text`, so a channel's matcher and its `/help` card read one table and cannot drift. Weixin and Feishu use it; each keeps its own rows, header, footer and reply wording in its own `commands.py` |
 | `messaging/sessions_view.py` | The channel-neutral recent-sessions collector (`_collect_recent_sessions` + its off-loop form). Takes an explicit `sessions_dir` so a surface owning its own data-home override threads it in rather than shadowing this module's; `slack/sessions_view.py` does exactly that and keeps the Block Kit rendering |
 | `messaging/privacy_mode.py` | The `!temporary` / `!incognito` session privacy modes, keyed by **session key** — two bounded LRUs, the durable `SessionMap` flag, one `is_restricted` predicate, the token strippers, and the SEL audit with the channel as a parameter. See [Session privacy modes](#session-privacy-modes-privacy_modepy) |
@@ -490,6 +490,12 @@ the grant expires, and a control has to say what it does. The label alone is not
 enough, so the card body also carries `messaging.commands.YOLO_SCOPE_NOTE` — the one
 sentence naming what the grant covers, shared with the reply `/yolo on` returns so a
 pre-press affordance and the confirmation cannot describe different scopes.
+
+**Only the owner answers an approval.** On Telegram, Teams and Webex an Approve,
+Trust or typed approve from an allow-listed sender who is not the channel's owner
+(`messaging.commands.is_channel_owner`) is read as a Deny, so a sender never
+approves their own tool call. Telegram also posts no approval prompt into a turn
+that sender started; with no decider the request is denied.
 "Auto-approve" on a button inside one chat otherwise reads as scoped to that chat.
 Expiry, renewal, the duration and the SEL row all belong to the shared helper, which
 is the point — a channel-local store would have had to reimplement every one of them.
@@ -759,9 +765,10 @@ live renderer's `observe` as the driver's `event_tap`:
   `OutputEvent` does not carry (a tool call's arguments and identity, a tool's
   result). Its return value is ignored and an exception it raises is logged and
   swallowed.
-- The live renderer consumes `TEXT_CHUNK` and `TOOL_CALL` (paired by
-  `tool_call_id` with the raw event the tap saw) and the raw tool results. It is
-  fenced: the first failure of its sink switches it off for the rest of the turn.
+- The live renderer consumes `TEXT_CHUNK`, `TOOL_CALL` (paired by
+  `tool_call_id` with the raw event the tap saw), `TOOL_TITLE` (below) and the
+  raw tool results. It is fenced: the first failure of its sink switches it off
+  for the rest of the turn.
   Nothing it does waits on disk: the sink queues each step's transcript write on
   one ordered background writer.
 - Before any reply write the step writes are SETTLED: `TeeRenderer` settles the
@@ -792,8 +799,14 @@ live renderer's `observe` as the driver's `event_tap`:
   carries the turn's own `source_thread` / `source_user` / `agent`. History
   readers filter to user/assistant rows, so a recorded step never enters a later
   prompt.
-- Not carried: a `tool_call_update` refinement (the step keeps its first title;
-  kiro-cli sends the full title on the call itself), a tool's output on the
+- A call's refined title (`TOOL_TITLE`, which the driver sends only on a backend
+  whose capabilities say `refines_tool_call_titles`, right after the tap saw the
+  update) takes the last raw `tool_call_update` the tap saw, when it names the
+  same `tool_call_id`, and goes out as the runner's own refinement frame: the
+  `tool_call` frame with `is_update` set and no empty `purpose`, which the tab
+  merges into the step's pill and current-step line.
+  The stored row keeps the title it was written with.
+- Not carried: a tool's output on the
   stored row (it reaches the open tab as the `tool_result` frame only), and the
   streamed text in a mid-turn snapshot of the tab (it is frames only, so a tab
   re-read mid-turn shows the text from the next chunk on, and the reply replaces
@@ -2235,7 +2248,17 @@ is the single consumer of that process's stdout, so awaiting the response would
 steal the turn's own messages. kiro-cli folds the steer at its next generation
 boundary (a tool-call edge on an agentic turn, the end of stream on one long
 text turn) and emits an inline `[STEERING steer-<id>: <ack summary>]` marker in
-the text stream at the exact fold point.
+the text stream at the exact fold point. The summary is the model's own words and
+can hold a markdown link, so the frame ends at the `]` that balances its own `[`,
+or at the first `]` when the summary's brackets never balance
+(`messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
+Discord and Telegram renderers and the sidebar preview all take the frame's end
+from there. The stream filter holds a frame whose first `]` has arrived but whose
+balancing one has not, and ends it at that first `]` at flush or past
+`_MAX_STEER_MARKER_CHARS`. Every reader of the stream filter flushes it: `TurnDriver`
+at the turn's end, and the native Slack turn (`_AnswerStream.release_quoted_hold`) at
+each tool call, approval prompt and the turn's end, so the text after such a frame is
+delivered.
 
 Two preconditions gate the steer, and both matter:
 
@@ -3035,7 +3058,7 @@ user-facing string has exactly one owner.
 | Command | Shared half | Per-channel half |
 |---|---|---|
 | `/stop` | `commands.stop_running_turn(sessions, session_key, *, queue, surface, owner, deliver) -> str` | the `deliver` that performs the send and reports what landed; which session key a resumed conversation stops; the caller's `owner_token` |
-| `/yolo` | `commands.run_yolo_command(arg, *, source, caller, phrasing) -> str` | the send; `source` (also the grant's audit source), the trusted `caller`, and a `YoloPhrasing` |
+| `/yolo` | `commands.run_yolo_command(arg, *, source, caller, caller_is_owner, phrasing) -> str` | the send; `source` (also the grant's audit source), the trusted `caller`, whether that caller is the channel's owner (`commands.is_channel_owner`; a change from anyone else is refused), and a `YoloPhrasing` |
 | `/link` | `link.rebind_conversation_location(sessions, *, key, location, unlink_command) -> str` | the send; `location` (the channel's one spelling of "this conversation"); any refusal only a resume-capable channel can hit |
 | `/unlink` | `link.release_conversation_location(sessions, *, key, location, channel) -> (str, swept)` | the send; the opt-out write ordered before it; any dashboard nudge for a swept binding |
 | dashboard link | `commands.parse_dashboard_ttl(arg, *, parse_duration) -> int`, `commands.format_ttl` | the command GRAMMAR — which word the TTL is (Telegram's `parse_dashboard_argument` reads the third; Teams' `/dashboard <ttl>` the second) |
@@ -3841,7 +3864,7 @@ answer is not permission: a raised evaluation and a `Decision` without
 - **Session keys are namespaced**: every key is `channel_type:conversation_id`; only bare legacy Slack `thread_ts` keys are shimmed, via `canonical_key`/`legacy_key`.
 - **Runtime identity follows the current turn**: every channel dispatcher passes its trusted transport name as `runtime_source` to `ContextBuilder.build_message`; the shared `drive_turn` pipeline uses `ChannelTurn.channel_type`. A cross-surface resume keeps its original stable session key for conversation continuity, but `[RUNTIME]` names the interface carrying the current message. Follow-up turns refresh the marker because the one-time session context may describe an earlier surface. A message typed in a linked Slack thread runs in its dashboard slot as a channel-origin turn stamped with `_directive_source_channels`, and the dashboard runner passes `runtime_source="slack"` for it (`prompt_assembly._turn_runtime_source`); every other dashboard turn passes `dashboard`, including the other channel hand-offs, which stamp no channel type on the turn.
 - **A turn uses its captured execution record, never an agent-name lookup**: channel turns resolve `memory_store=` through `context.session_store_for_turn(ctx_builder, session_key)`. The canonical record fixes member/store before provider work; a template or display alias cannot choose memory. Optional learned-memory preparation runs off the event loop. A missing member database leaves manual essentials and the task usable while explicit memory tools report the unavailable store. Temporary mode never opens memory. An ordinary V1 session without member metadata retains its Global path; malformed or missing member identity refuses instead of selecting Global. `scripts/check_memory_store_seam.py` gates omitted routing on changed turn-running call sites; see [memory-skills-hooks](memory-skills-hooks.md#memory-across-surfaces-and-channels).
-- **A turn's prompt build waits a bounded time to enter the memory pool**: the shared pipeline, both Slack turns and Telegram pass `_admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS` (60 s) to the `run_in_embed_pool` that runs `build_message`; a monitor wake, which nobody waits on and which a refusal would stop, waits as long as the pool needs. When every memory-admission slot stays held that long, `EmbedAdmissionTimeout` is raised before anything is submitted: the turn answers with the reply its channel gives a member-memory refusal (an unprompted group turn shows nothing, as with its tool-less refusal), so a saturated pool reads as "try again" rather than a turn that never answers, and `charge_turn_failure` charges nothing to the session's breaker. Only the wait to enter the pool is bounded, never the build's own work.
+- **A turn's prompt build waits a bounded time to enter the memory pool**: the shared pipeline, both Slack turns and Telegram pass `_admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS` (60 s) to the `run_in_embed_pool` that runs `build_message`; a monitor wake, which nobody waits on and which a refusal would stop, waits as long as the pool needs. When every memory-admission slot stays held that long, `EmbedAdmissionTimeout` is raised before anything is submitted: the turn answers with the reply its channel gives a member-memory refusal (an unprompted group turn shows nothing, as with its tool-less refusal), so a saturated pool reads as "try again" rather than a turn that never answers, and `charge_turn_failure` charges nothing to the session's breaker. Only the wait to enter the pool is bounded, never the build's own work. A caller that passes no bound waits as long as it takes; such a wait past 5 s (`embed_admission_wait.SLOW_ADMISSION_WAIT_SECS`) logs one DEBUG line with the seconds waited and the worker count when it ends.
 - **Channel dashboard visibility is immediate**: after the first successful turn of a Discord, Telegram, Webex, Teams, WeCom, Weixin, or Feishu-owned session is persisted, the dispatcher triggers the channel-slot reconciler immediately when `dashboard.surface_channel_sessions` is enabled. `DashboardState.register_channel_transport` injects the dashboard state into the bound dispatcher; the lifetime 30-second reconciler remains the recovery path, but the normal first-turn path does not wait for it. Turns that resume an existing `dashboard:` session skip this step because that session already owns a slot. A channel-born slot surfaced UNBOUND (its channel session not yet resolvable) is rebound to that session later only when it carries the in-process `_channel_runtime_origin` record that THIS process surfaced it from a session it observed (`dashboard/channel_slots.py`); a slot whose channel provenance comes only from disk (the transcript's `channel_origin` line, which an agent able to write the file could forge) is never rebound, and stays one-way until the next start retries the resolve.
 - **Slack conversations can leave the person's session list without leaving the dashboard** (`slack.show_in_session_list`, default off, hot-applied): with it off, `DashboardState.serialize_slots` stamps `slack_list_hidden: true` on every row whose slot is Slack-born (`channel_origin` with a `slack` key, `dashboard/slack_session_list.py`), in every audience's view, and the person-list filter every session list reads (`crewModeView` in `website/src/lib/crewMode.ts`) leaves the stamped rows out, except the open session and one waiting on the person (`pending_approval` or `needs_input`, `slackRowHidden`); the unread counts skip stamped rows the same way (`crewMemberKeys`), and an embedded instance re-sends its Instances hub count when a slot list stamps or unstamps a row; a connected crew's stamp crosses the peer boundary (`_clean_peer_slot`, literal `true` only) and the aggregate sidebar applies the same rule to that crew's rows; and the page never opens one on its own (`autoOpenRows`). It is a person-list preference, not access control: the reconciler still surfaces, the slots stay registered, nothing is closed or written, agent-facing session tools and History are unchanged, and turning it back on drops the stamp from the next slot list. A dashboard-born session linked to a Slack thread and a code channel's session have dashboard keys, so they are never stamped and never filed in the zero-config folder. With it on and `slack.session_folder` empty, the reconciler files a newly surfaced Slack conversation into a top-level `Slack` folder (`slack_session_list.auto_folder_id`): found by name or created unstamped (so `ensure_channel_folder` never takes it for a configured folder), inside one `mutate_folders` transaction, the one folder create on the reconcile path; two top-level `Slack` folders, the folder cap or a failed write leave it unfiled, and a configured `session_folder` always wins. The setting is read from the config watcher's applied snapshot (memory only; only a literal `true` lists, so no snapshot, a degraded `slack` section or a read failure reads as off, the default), and the Slack settings save pushes a slot list once the watcher has applied it; a hand edit of `config.json` shows at the next slot-list push. `dashboard.surface_channel_sessions` is a different switch: it stops the reconciler for every channel at the next start and does not hide a channel tab the open-tab restore rebuilds.
 - **Filing an EXISTING conversation takes an explicit click, and a different guard from the automatic one**: turning `session_folder` on files conversations from that point forward, and by construction leaves every conversation that already existed where it was — `channel_slots.needs_default_filing` refuses any record carrying `channel_origin`, which every conversation the dashboard has ever saved carries. That refusal is correct for a background pass: from the record alone it cannot tell "never filed" from "filed, then moved to the top level by the user", and the safe reading of an ambiguous record is to leave the placement alone. So the catch-up path is a separate, user-initiated one. `POST /api/channel-folders/backfill` (body `{namespace}`, one literal route shared by all ten channel panels, loopback-only) runs `channel_slots.backfill_channel_folder`, which reuses the whole filing mechanism — `update_metadata_if` compare-and-set, folder tags read fresh inside `tags_write_lock` and written atomically with the `channel_folder_filed` marker, live slots re-placed and one `slots` push — under `needs_backfill_filing`: `needs_default_filing` minus the `channel_origin` clause, so the two records that mean the USER placed this (`folder_id`, and `channel_folder_filed` with no folder beside it) still refuse, and the one that only means the conversation predates the setting no longer does. The write also passes `require_existing=True`, because `needs_backfill_filing` cannot express existence: an empty record passes it, which at scan time correctly means "nothing has placed this", but under the write lock the same value also describes a conversation that has been DELETED, and this pass has the feature's widest gap between reading a candidate and writing it — up to `BACKFILL_MOVE_LIMIT` lock acquisitions and awaits. Without the flag the merge upserts, and the deletion is undone as a metadata-only stub filed into the folder with no transcript behind it: a sidebar row that opens onto nothing, which this button has no undo to walk back. So two refusals reach the not-filed branch and neither is retried nor counted as a failure — the guard saw a placement or a filing marker the user made while the pass ran, or the conversation was deleted while it ran and there is nothing left to file. Both are decisions rather than errors, and no write was attempted in either. It is NOT wired into the settings save: those endpoints fire on every unrelated field, so a token-only save would silently bulk-move conversations. A conversation whose OPEN TAB already shows a folder is skipped too, because a drag sets the slot before its save lands and the record the guard reads is momentarily behind the user. Ephemeral conversations are never given a placement. One click is bounded by `channel_slots.BACKFILL_MOVE_LIMIT`, newest first, and the response reports `remaining` (both the capped-out conversations and the failed writes) and `failed` (the failed writes alone, so the panel can tell a capped run from a failing one) so a partial pass is visible as partial rather than as a refusal; filing is idempotent, so a second click continues. The response NAMES every conversation it moved, redacted through the transcript read boundary, because there is no bulk undo and that list is the only record of what happened. The panel shows the first eight and puts the rest behind an expander rather than a "N more are not listed" note: the run that moves the most is a first run over months of history, which is the case this exists for, so the receipt that must be complete is exactly the one a cap would gut. The report carries ONLY what that panel renders (`folder_name`, `moved`, `reason`, `remaining`, `failed`) -- it IS the response body, so a field no reader consumes is a claim every path through the function still has to keep true. On a remote viewer the backfill is refused with 403 `read_only_remote`, whose message names the hosting computer (`platform.node()`) so the reader knows where to run it. A `folder_gone` receipt that had already moved sessions is kept on the panel as a stranded receipt, below later runs, because it is the only record of which sessions to move back by hand; every other receipt is re-derivable by one more click and is not kept.
@@ -5147,18 +5170,29 @@ reason).
 Self-messages are dropped twice (WS actor email + hydrated `personId` against
 the bot identity). `WEBEX_BOT_TOKEN` is on the sandbox agent env denylist.
 
-**The allow-list IS the operator tier, and that is the cross-channel design.** No
-shipped channel carries a second, narrower "owner" check: Telegram's `/yolo` and
-`/kirocrew dashboard`, Teams' `/yolo` and Slack's `!yolo` are all reachable by any
-authorized sender, and Webex matches them rather than inventing a tier one channel
-has. So an operator adding a second address grants that address the process-global
-`safety_override` grant (`/yolo` — the same one the dashboard toggle and the CLI
-drive) and dashboard-link minting. What bounds it is attribution plus audience:
-both commands SEL-audit the sender's email, and `/kirocrew dashboard` refuses
+**The allow-list admits senders to their own turns; the process-wide switches
+belong to the channel owner.** An allow-listed sender is trusted to run their own
+turns, under the channel's approval mode (the `auto` default included). Two
+things reach past that sender's own conversation and so are the owner's only, the
+same split Slack's owner-only `!yolo` already draws
+([slack-gateway](slack-gateway.md), control messages): the process-global
+`safety_override` grant (`/yolo`, the same one the dashboard toggle and the CLI
+drive; Teams' Approve + auto-approve button arms it too), and the answer to an
+approval prompt. On Telegram, Teams and Webex the owner is the identity the
+channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
+`webex.owner_email`), else the single allow-listed identity, else nobody
+(`messaging.commands.is_channel_owner`). Anyone else's `/yolo on|off|renew` is
+refused and audited, the status stays readable, and their Approve, Trust or typed
+approve is read as a Deny. One person with two addresses sets the owner field to
+the address they use, to keep `/yolo` and approvals from chat; with two addresses
+and no owner field, the dashboard toggle still drives the grant. Webex still runs
+its own `/yolo` ladder with this owner check rather than the shared
+`run_yolo_command`. `/kirocrew dashboard` stays open to every authorized sender: the
+link carries the owner's own session only for the owner, and the command refuses
 outside a direct room so a presigned link is never posted where a space can read
-it. A narrower tier here would also silently break the ordinary case of one person
-with two addresses; if per-sender capability limits are wanted, they belong in the
-governance profiles that already gate every channel, not in one dispatcher.
+it. Both commands SEL-audit the sender's email. Finer per-sender capability limits
+belong in the governance profiles that already gate every channel, not in one
+dispatcher.
 
 The ROOM gate is separate from the sender gate, and a group message must clear
 BOTH. A direct room is always permitted. A group space is permitted only when

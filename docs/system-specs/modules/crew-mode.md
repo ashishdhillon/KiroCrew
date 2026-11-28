@@ -40,7 +40,7 @@ The person sees the chat; the crew it dispatched is the chat's to show.
 | **The person's session list leaves crew members out.** `GET /api/chat/slots` drops `crew_root` rows for a person; `?crew=all` keeps them (the dashboard reads this and filters on the client); a read with `internal_auth` (an agent's folder, status and lineage tools) keeps every row | `crew_mode.list_view`, `chat_api/slot_detail.py` |
 | A conductor mode chat and its crew are filed in no folder: `session_create` and `session_fork` from inside the tree leave the child unfiled and say so | [session-control](session-control.md) § `session_create`'s folder |
 | **A person's fork of a conductor mode root is a normal chat.** `POST /api/chat/slots/{slot}/fork` on a root copies the transcript as any fork does, onto the default template with conductor mode off: a top-level chat with no `crew_root`, ledger or Board of its own, which the person may turn conductor mode on in like any chat with messages. The root, its ledger, its Board and its workers are not touched, and its lock stands. Every other fork keeps the parent's agent, and so does a root whose default agent is a conductor; an agent's `session_fork` is unchanged | `dashboard/chat_fork_conductor.py` (`conductor_root_fork_template`), `dashboard/chat_fork.py` (`fork_slot`'s `to_template`) |
-| `dashboard.new_chat_crew_mode` (default off; Settings → Chat → Sessions → **Start New Chats in conductor mode**, shown wherever conductor mode is, so in every build but LTS) turns conductor mode on for the person's New chat the way a press of the chip does: the create is unchanged, then the ordinary agent switch moves the new chat to the conductor before it opens, so the chip starts pressed and can still be turned off before the first message. Only the entry points that pass `crewModeDefault` (New chat in the sidebar and a folder's `+`, the new-chat shortcut, the palette and command bar, the Sessions page, an embed tab, a Split View pane, the phone session menu's New chat, the empty chat page) ask for it, and only a created chat the chip would be offered on switches: still on the default agent after the server applied any folder or default-folder pin, no chat mode, Persistent, a default agent that is no conductor. A catalog not read yet is read first. A failed read or a refused switch leaves the plain chat. A first send from a chat page with no session open keeps the default agent | `store/chat/lifecycle.ts` (`createSlot`, `startNewChatInCrewMode`), `lib/crewMode.ts` (`newChatCrewModeAgent`) |
+| `dashboard.new_chat_crew_mode` (default off; Settings → Chat → Sessions → **Start New Chats in conductor mode**, shown wherever conductor mode is, so in every build but LTS) turns conductor mode on for the person's New chat the way a press of the chip does: the create is unchanged, then the ordinary agent switch moves the new chat to the conductor before it opens, so the chip starts pressed and can still be turned off before the first message. Only the entry points that pass `crewModeDefault` (New chat in the sidebar and a folder's `+`, the new-chat shortcut, the palette and command bar, the Sessions page, an embed tab, a Split View pane, the phone session menu's New chat, the empty chat page) ask for it, and only a created chat the chip would be offered on switches: still on the default agent after the server applied any folder or default-folder pin, no chat mode, Persistent, a default agent that is no conductor. A catalog not read yet is read first. A failed read or a refused switch leaves the plain chat. A `?new=1&conductor=1` link asks for the same switch outright (`createSlot({ conductor: true })`, see [learn-cron-dashboard](learn-cron-dashboard.md) "Chat cold-URL deep links"), without reading the setting. A first send from a chat page with no session open keeps the default agent | `store/chat/lifecycle.ts` (`createSlot`, `startNewChatInCrewMode`), `lib/crewMode.ts` (`newChatCrewModeAgent`) |
 | `dashboard.auto_open_conductor_board` (default on; Settings → Chat → Side panel → **Auto-Open Board in Side Panel**, shown wherever conductor mode is, so in every build but LTS) decides the first entry to a conductor mode root: on, the side panel opens with the Board tab (`workers`) in front, unless the chat has a saved panel choice (`mc-activity-open:<slot>`) or the page is in its phone form; off, the chat is entered like any other chat, closed unless Keep side panel open is on. The entry waits for the dashboard config read and is decided once, so a change during the visit opens nothing; a failed read counts as on. Turning conductor mode on (`turnOnCrewMode`) and the welcome page's Board button open the Board either way | `pages/chat/page/crewModeSwitch.ts` (the enter-root effect), `pages/chat/page/pageEnvironment.ts` (`autoOpenConductorBoard`) |
 | A Slack code channel's session born on a conductor (with `slack.code_channel_defaults.conductor_mode` on, where conductor mode is offered, it is born on `agent.crew_mode_agent`, over the code-channel default agent and the folder's agent) is a conductor mode root by its agent but carries no `crew_mode_agent` stamp, so the helper agents it dispatches stay filed in the channel's folder (the stamp is what moves a root's workers out of folders). A missing or malformed value, or the LTS edition, reads as off | `slack/code_channels/binding.py` (`resolve_session_spec`), `slack/features.py` (`code_channel_conductor_agent`) |
 | A new chat born on a conductor counts once in `kirocrew.crew_mode.turned_on`; every new chat counts once in `kirocrew.crew_mode.new_chats` with `crew_mode` true or false; no attribute carries a key, a title or an agent name | `metrics/crew_mode.py`, [metrics](metrics.md) |
@@ -623,7 +623,9 @@ answers to the name landing meanwhile is `409 ambiguous_template_name`. A
 create refused because such a file holds the name, by its stem or, when no
 row is labelled with the name, by the name a file that reads but yields no
 row declares, answers `409 name_taken` with that entry as `unlisted` and an
-`error` naming `~/.kiro/agents/<file>` and why the list does not show it. A listed file also holds its stem when the row carries the
+`error` naming the file in the agents directory it scanned (written from home
+with `~` when the directory sits under home, else in full, as `KIRO_HOME` and a
+pod gateway can place it) and why the list does not show it. A listed file also holds its stem when the row carries the
 other name the file declares (a copy saved as `src-custom.json` that still
 declares `src` is the row `src`, and `src-custom` is taken): a create of that
 stem answers `409 name_taken` with `listed: {filename, name}` and an `error`
@@ -1525,7 +1527,10 @@ nothing matches. The card renders in the proposing chat as a row of the conversa
 only the owner's click applies it through the existing settings route, verified by the
 card hook. A secret's value is typed into the card and never passes through the agent.
 Card outcomes reach the agent's next turn as a `[CHANGE CARD RESULTS]` block that never
-starts a turn; a card raised in a Bot's own thread also starts one `[User action]`
+starts a turn. A turn that starts while a card of its slot is still open (an automation
+turn right after the card reply) gets the block with a line saying so and naming
+`get_change_status`, because a press during that turn reaches neither the block nor the
+model it runs on; a card raised in a Bot's own thread also starts one `[User action]`
 turn there when the user applies, declines or undoes it ("The user's answer reaches the
 Bot"). Every owner change through those routes, card or manual, is a
 names-only "Dashboard: ..." line in Global memory history.
@@ -4285,7 +4290,9 @@ speech on either side: the compaction and session-reload notices, a workflow
 completion envelope whose header parses (under the assistant role only — the
 same text pasted by the user is the user speaking), and a sub-agent completion envelope
 whose header (or the gateway's `meta` facts) parses — the Slack gateway writes
-that last one as `assistant` on its delivery-timeout and orphan paths. The roster's quote itself is spelled once:
+that last one as `assistant` on its delivery-timeout and orphan paths. Those three are the app SDK's
+`isStatusRow` (`app-sdk/protocol/statusRow.ts`), which `isCrewmateSpeech` calls and the fixture's
+`status` column pins. The roster's quote itself is spelled once:
 `speech_preview` (`preview_text.py`: strip markdown, redact, cap with `…`) builds
 it on the cold read and on the live `member/message` event alike, so the fold
 and the read agree and the read's correction (below) fires only for a stale
@@ -5785,9 +5792,9 @@ unknown capability, refuses every such helper, since Kiro CLI reads inside the
 session folder unasked. A helper that pre-approves nothing held starts as before,
 and its held calls ask at the gate.
 The Bot's worker, its other sessions and other Bots' helpers still start. While
-`migrated.json` cannot be parsed, only the Bots its text still names are held
-(`mate_held_rules._ledger_names`, by member id or, for an entry with none, by name); a file whose bytes cannot be read holds every
-Bot. Once a Bot's rules are read, an error matching a call against them holds
+`migrated.json` is complete but cannot be parsed, only the Bots its text still names are held
+(`mate_held_rules._ledger_names`, by member id or, for an entry with none, by name); a file whose bytes cannot be read, or one cut off before the closing brace every save ends with (an empty one included; a save cut short leaves it, since `_write_ledger` rewrites the record in place), holds every
+Bot. A file that does not parse is read again under the ledger lock first, so a read racing a save sees the saved record. Once a Bot's rules are read, an error matching a call against them holds
 that call (`held_for`). A Bot whose worker runs on Kiro CLI
 still reads files inside its own folder without a permission request, as any
 Kiro CLI agent does, so its notice says that when it holds a read limit
@@ -5881,7 +5888,7 @@ move undoes one it just recorded because its repoint failed
 every call, below, finds it no longer needed. Every read-modify-write of
 `migrated.json` runs under `mate_ledger_lock.ledger_lock` (a thread lock plus a
 `migrated.json.lock` file lock, since two gateways with their own data homes can
-share one Kiro home), so one writer cannot erase a hold another records. A Bot whose repoint fails stays on its old agent, which still
+share one Kiro home), so one writer cannot erase a hold another records. A sandboxed agent process gets the ledger read-only, so only the unsandboxed gateway writes it ([security](security.md), "The Bot-move ledger is sealed read-only for every sandboxed child"). A Bot whose repoint fails stays on its old agent, which still
 enforces its own limits, so the hold the move recorded for it is cleared again,
 only when the entry still carries the `member_id` it was recorded under
 (`mate_held_rules.drop_held`); the next start that moves it holds them again. A repaired Bot is

@@ -74,7 +74,9 @@ evidence that the core reads that file.
 The existing `~/.kiro/agents/kirocrew.json` is the merge **base** when one
 exists and `clean=False`, so any server the user already customized survives
 (`autoApprove` edits, hand-edits, servers added with `kiro-cli mcp add --agent
-kirocrew`). Onto that base:
+kirocrew`), except an entry Kiro Crew copied from the Kiro global, which leaves
+with its source (*A server renamed or removed in the Kiro global* below; deleting
+its `x-kirocrew-copied` key keeps it). Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
    `{app}:{server}`, are assigned first so an app's namespaced entry outranks a
@@ -160,6 +162,31 @@ Kiro global outranks any seam-contributed provider global because Kiro Crew is
 kiro-cli-only. Managed servers are skipped by every merge loop: their
 `command`/`args` are set by `_refresh_dynamic_fields()` and must not be
 overwritten by a stale global entry.
+
+**A server renamed or removed in the Kiro global leaves the spec.** The base keeps
+every entry the previous rebuild wrote, so a copy would otherwise outlive the name
+it was copied from. An entry Kiro Crew creates in the spec from
+`~/.kiro/settings/mcp.json` -- step 2 adding an absent name, or the dashboard's
+switch-on copying a server the spec lacks (`mcp_agent_sync`) -- is stamped
+`x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`). After step 4, a stamped entry is
+removed, with every ref to it (a dropped grant goes to SEL as
+`mcp_auto_approve_revoked`), when no scope global and no `~/.kiro/crew/mcp.json`
+entry launches a server (a `command`, a `url` or a registry pointer; a toggle stub
+launches nothing) under its alias, or, for a slashed name, under a `-<n>` sibling
+of the alias that name mints; managed and edition names are skipped. Nothing is
+removed while one of those files is there but was not read as an object holding
+an object `mcpServers` in that pass (unreadable, malformed, a dangling link, other
+keys under a misspelt one), since it then states nothing about what it declares;
+an absent file and a readable `{}` (the store Kiro Crew seeds) declare none
+(`user_json.read_user_json_object`). The stamp only ever lets the
+rebuild remove an entry: one the user wrote (a hand edit, `kiro-cli mcp add
+--agent kirocrew`) carries none and stays, and so does a copy an older build made,
+a slashed name's mount included (a raw key folding onto equal entries leaves the
+one it keeps without the stamp when any of them lacks it). A copy from a seam-contributed provider global is not
+stamped. The stamp is no launch field: the key dedup and KAS's pooled-server
+comparison read entries without it, the dashboard's copy of an entry and an app
+agent's grant leave it out, and the native control-plane check reads it as inert.
+The worker file mirrors this spec, so it follows.
 
 **A raw slash key's tool list reaches the alias it mounts as.** kiro-cli refuses a
 `/` in a server key, so `npm:@playwright/mcp` mounts as `playwright-mcp`, and a
@@ -1987,7 +2014,7 @@ keeps running while sharing is off, so a tab notices sharing turned on elsewhere
 **Share across chats** per server (and **Don't share**, which writes
 nothing), the same pinned write; there is no approve-all. The dialog carries no
 explainer of its own: what sharing risks is said once, in the confirm shown when
-sharing is turned on (`share_risk`), and the buttons are named by their result.
+sharing is turned on (`confirm_will_share`), and the buttons are named by their result.
 A block for a changed launch draws no "what changed" hint either, since its diff
 says it; a block refused for another reason (never approved here, not
 approvable) keeps that reason line, as the row's **Details** does.
@@ -2196,9 +2223,13 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `Permit` covers the fork and the backend's first `initialize`: `ready` is sent
   to the stub before the handshake arrives (the stub forwards kiro-cli's first
   frame), so the spawn path never awaits it inline -- a detached watcher on
-  `_init_done_event`, bounded by `Backend.initialize_timeout_secs` (a
+  `_init_done_event`, bounded by the smaller of `Backend.initialize_timeout_secs` (a
   constructor field fed from `mcp_gateway.initialize_timeout_secs`, not a module
-  setter, and never below the 30 s cold-start floor), settles the permit `success` (ready), `failure` (handshake failed;
+  setter, and never below the 90 s cold-start floor) and
+  `admission.SPAWN_PERMIT_INIT_WINDOW_SECS` (30 s, so hung starts cannot hold the
+  gate for the whole deadline; when that window is shorter than the deadline it is
+  the whole hold, and a handshake still in flight at its end settles `neutral`
+  while the backend keeps its own deadline), settles the permit `success` (ready), `failure` (handshake failed;
   the permit is then held until the process is reaped) or `neutral` (no
   handshake ever arrived -- an unused prewarm or a client that never
   initialised is not congestion). The watcher also ends, `neutral`, the moment
@@ -2218,7 +2249,10 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
 - **`BackendPool.reserve_resident_slot`** moves the `max_backends` check in
   front of the fork: a slot is claimed (or `PoolAtCapacity` raised with nothing
   to reap) before `spawn_backend`, and `add` consumes it. Private backends take
-  none.
+  none. The cap the broker puts on the daemon's argv is
+  `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
+  stubbed servers when that is higher, because every stubbed server needs one
+  pooled backend and the ones past the cap lost their tools in every chat.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
@@ -2581,8 +2615,11 @@ in any state is a claim on the name, keeps refusing.
 A checkout whose `.kiro/agents/` is the folder the overlay was rewritten from is
 not a checkout for this rule. The home folder is exactly that when the user-level
 agents live in `~/.kiro/agents`, so a chat, cron run or sub-agent working in `~`
-finds the user-level spec itself there. `session_servers._is_overlay_source`
-compares the two folders by file identity (`config.paths.spec_dir_for`), and such a
+finds the user-level spec itself there. `agent._project_shadow_of` already answers
+"no shadow" for the installed agents directory (`agent.is_installed_agents_dir`),
+and `session_servers._is_overlay_source` compares the folder with the one the
+overlay was rewritten from by file identity (`config.paths.spec_dir_for`), which
+covers an overlay whose source is not the installed directory; either way such a
 spec is not a shadow: the overlay stays in effect and every shared server stays
 brokered. Counted as a shadow, it would run those servers raw inside the session;
 on the Claude Code backend that is inside the chat's sandbox, where a stdio server
@@ -3607,7 +3644,10 @@ loop when the slot was popped) or a persisted `closed` flag read off-loop throug
 reopen, an unreadable metadata record -- reads OPEN and keeps its proposal; there
 is no fallback to `get_slot` or `slot_exists`, whose absence a restore-window read
 would misread as closure. Cards reach owners as `card_update` frames, and their outcomes reach the
-proposing slot's next turn as a `[CHANGE CARD RESULTS]` block. Each card (and each
+proposing slot's next turn as a `[CHANGE CARD RESULTS]` block; a turn that starts
+while one of the slot's cards is still open gets that block with a line telling it to
+read `get_change_status` before it states the card's status or its model, since a
+press during the turn reaches neither. Each card (and each
 `guide_start` offer) is also a `card` row of the proposing slot's transcript, at the
 point it was proposed, patched in place as its status moves, with matching
 `card/*` / `guide/*` entries in that session's crew log; the row is display-only and
@@ -6325,8 +6365,16 @@ own, so the registrant cannot author it. The self-reported pids stay in the clai
 INDEX, where they are harmless: a claim only ever narrows to connections carrying
 its own token or none. A connection whose ancestry the kernel did not attest loses
 the register-time shortcut, not its identity — claim-push still reaches it through
-the index. (What a same-uid process can assert on the register frame itself is a
-separate question — a tokenless register's self-reported `session_key` is believed.)
+the index.
+
+**A tokenless register names itself only through the daemon.** Its
+`session_key`, `principal_id` and `channel_id` are written by whichever process
+connected, so they are not the caller. The caller is the key gatewayd's own peer
+walk resolves (with empty principal and channel until a claim fills them), or a
+later claim. The one exception is a register the kernel reports as sent by the
+daemon's owning gateway (or its exec successor), which is how a
+resource-subscription holder registers. A `recaller` frame is held to the same
+rule: its key is adopted only when the peer walk resolves the same session.
 
 Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The register
 path asks for the token's binding exactly once, after its last await and immediately

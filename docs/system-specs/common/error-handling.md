@@ -264,12 +264,23 @@ Notable terminal (non-retryable) classes:
   backend through the prompt transport everywhere, even on Slack, which also
   offers `!compact` as its own alias. The same rule governs the sibling
   prompt-busy branch, which for the same reason names no command at all.
+  The claude adapter's `API Error: 400 The request body is not valid JSON`
+  (matched at the start of the JSON-RPC `message`) is the same class of
+  rejection with one difference in the remedy: `/compact` re-sends the
+  unparsable history to be summarized, so it is not offered, and the message
+  names only a fresh session.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
   already resolved suppresses it; the drain and consume seams veto it on a later
   Stop, a queued follow-up or steer, or a rebind (with a cancel notice), refunding
-  the one-shot. A second loss on the same turn ends with the give-up text. The
+  the one-shot. A second loss on the same turn ends with the give-up text. A
+  lost session reaches the predicate two ways: a backend's "Session not found"
+  text, or the ACP SDK's unknown-session frame (`code -32002`, `Resource not
+  found`, with a `data.sessionId`) that newer claude-agent-acp releases send
+  (verified on 0.107.0). `_raise_acp_error` and the dedicated client's request
+  path read that frame structurally and tag the `AcpError` `session_unknown`;
+  the SDK's generic `resourceNotFound` (`data.uri`) is not tagged. The
   predicate matches a second raw answer with the same fresh-process remedy: a
   frame whose `data` names `errorKind: cloud_credential_error` —
   `_raise_acp_error` reads it structurally, tags the `AcpError`

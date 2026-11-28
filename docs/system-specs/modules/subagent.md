@@ -213,6 +213,18 @@ function early. Pinned by `test/test_subagent_standalone.py` (every global bound
 owner, the answers with the facade unloaded, the patch reach after it loads) and by the
 importer check in the composition contract.
 
+**The tool server's spawn and headroom tools read through it too.** `resource_status`,
+its agent-slice ceiling, and the `spawn_*` tools run in `kirocrew-core`, which never runs
+a sub-agent, so they read the host-memory, start-price, usage-line and refusal-code names
+from `subagent_standalone` rather than the facade, and the core server never loads the
+manager for them. Those readers call `kiro_crew.subagent`'s binding once it is loaded (where
+tests patch it), else the owner's. They import `start_pricing`, `run_output` and
+`agent_policy` on first use, so the listing path loads no more owners; only the functions
+named in `subagent_standalone.STANDALONE_READS` run on those owners' own globals. Pinned by
+`test/test_spawn_tools_without_manager.py` (the probe checks the facade stays unloaded after
+each tool and the replies carry the usage line, refusal code and each posture; in-process
+tests check that a facade patch reaches each reader).
+
 **The class binds its methods.** A `*_surface` owner holds `SubagentManager` methods as
 module functions taking the manager as `self`, and `manager.py` binds each one as the class
 attribute of the same name (`spawn = _admission_surface.spawn`, `staticmethod(...)` for a
@@ -258,7 +270,7 @@ so) and re-exported by `kiro_crew.subagent`, which stays the place to read and p
 | `DEFAULT_SPAWN_MIN_MEMORY_GB` | 2.0 | Default of `agent.spawn_min_memory_gb`, from `constants.DEFAULT_SPAWN_MIN_MEMORY_GB`: GiB that must remain available AFTER an admitted start. The one source for the dataclass default, the loader fallback, the gate's fallback and `check_memory_available`'s default |
 | `_UNLEARNED_DEDICATED_START_GB` | 1.0 | Dedicated start price for a cost bucket with no learned settled figure yet: the default `kirocrew` agent's measured first-session tree (kiro-cli 2.26.1, USS, its MCP roster included), rounded up. See *Memory guard* |
 | `_SETTLED_PROJECTION_CEILING_GB` | 2.0 | The most a learned settled figure may raise a dedicated start's price |
-| `_SETTLE_AFTER_SECS` | 120 | A row whose own session answered this long ago counts as settled where no sweep can measure it (macOS, Windows) |
+| `_SETTLE_AFTER_SECS` | 120 | A row whose own session answered this long ago counts as settled where no sweep can measure it (macOS) |
 | `_SHARED_START_SAVING_GB` | 0.35 | What a start that shares its parent's runtime does not launch (the kiro-cli process and its first-session warm-up, measured); a shared start is priced at the dedicated projection less this, never below `_SHARED_START_MIN_GB` (0.05). See *Memory guard* |
 | `_RSS_SAMPLES_TO_SETTLE` | 2 | Sweeps before a dedicated worker counts as settled and owes nothing (on macOS settled dedicated runtimes and shared sessions keep owing their own prices; see *What each outstanding start owes*) |
 | `_DEDICATED_TOPUP_WAIT_SECS` | 60 | Longest a start admitted at the shared price waits for the floor before launching a dedicated process anyway (polls every `_DEDICATED_TOPUP_POLL_SECS`, 2 s) |
@@ -673,7 +685,8 @@ registers it stores that same price rather than computing a new one nobody
 tested; a retained claim keeps its price for as long as it holds its slot; any
 other unregistered slot is charged `subagent_cost_gb`. A live row owes its price
 IN FULL until it settles (`_row_settled`): two sweeps measured it, or, where
-nothing can measure it (macOS and Windows have no `/proc` subtree reading), its
+nothing can measure it (macOS has no subtree reading; Windows reads the
+lineage-validated tree `platform_compat.proc_subtree_sample` walks there), its
 current process's own session answered `_SETTLE_AFTER_SECS` (two sweep
 intervals) ago on the monotonic clock (`_first_stream_mono`, tied to the
 process's `_rss_generation`, so a laptop's sleep or a respawn never settles a
@@ -706,7 +719,7 @@ all. **The prices are projections**, from those measured defaults until a bucket
 has learned its own settled size. A bucket lighter than the default agent (few or
 no MCP servers) is over-priced until it learns; an install that only ever runs
 shared starts never learns (shared runs are not captured), and neither does one
-on macOS or Windows (no subtree reading), so both stay at the measured defaults.
+on macOS (no subtree reading), so both stay at the measured defaults.
 Learning a per-session shared price is a follow-up, not part of this guard.
 
 **The learned settled size** is what a dedicated runtime holds once it is up. The
@@ -1198,6 +1211,28 @@ invariants:
   wait ended) is granted before the stagger check and does not bump
   `_last_spawn_ts`: the run is already resident, so there is no process burst
   to smooth, and an in-place recovery does not pay the stagger interval.
+- **A shared start is not a process launch.** The gate reads the run's own
+  sharing plan (`_sharing_plan`) once, whatever the memory floor, and a start
+  it predicts will put its session on its parent's running runtime is not held
+  by the stagger (`_should_stagger_queue(now, shared=True)`) and does not stamp
+  `_last_spawn_ts`, at registration, at a `ClaimPoint` reservation or at an
+  approval release (`SubagentInfo._admitted_shared`). A wave of shared children
+  is admitted at once, a dedicated start after it is spaced from the last
+  dedicated start only, and dedicated starts stay one per interval; an approval
+  release the pressure hold passes on from a shared head to a dedicated entry
+  still waits the interval. The running cap, the in-startup bound and the
+  session-start gate still meter the shared ones: `_in_startup` counts a shared
+  start before `_exec_started` once it is handed to its run
+  (`_startup_before_exec`, set at registration or at its approval release), never
+  while it is parked at, or waiting for release from, the approval prompt. On a KAS parent the plan counts siblings admitted shared but
+  not yet placed (`_kas_shared_places_left(admitted=True)`), and claims admitted
+  shared but not yet registered (`_shared_claims`, which the claim re-entry also
+  reads back instead of re-planning), so a burst past
+  `KAS_SHARED_CHILDREN_PER_PARENT` is planned, priced and spaced as the dedicated
+  starts it becomes; the run clears `_admitted_shared` once it has placed itself.
+  shortcut: rows already in the queue drain one per interval through the pump
+  whatever their placement; skip that for shared rows if a capacity-bound shared
+  backlog is ever measured slow. Pinned by `TestSharedStartsSkipTheStagger`.
 - **The in-startup population is bounded separately from both the cap and the
   stagger.** The cap bounds how many RUN, the stagger bounds the RATE of
   starts, and neither bounds how many admitted agents are still STARTING:
@@ -3480,12 +3515,20 @@ when Crew's own fallback ladder swaps the session's model (`_record_fallback_mod
 Only that swap sets a known value back to `""`: one onto a model the session cannot
 name (`auto`).
 
+A per-spawn `model` the session will not serve never runs under that name. A
+session that withholds its startup pin, and a warm-pool claim that cannot switch
+to it once a fresh model list also lacks it, stay on the model they have and record the id in `model_pin_refused`.
+Right after the session is acquired, the run reads that record
+(`_refused_spawn_pin`) and, for the spawn's own pin, fails with
+`model_unavailable` before its prompt is sent. A refused role pin or routed tier
+is not judged: that run keeps going on the session's model.
+
 The resolved id rides the wire as a `model` field on the `subagent_spawn`,
 `subagent_done`, and reconnect `subagent_snapshot` payloads, and the requested pin
 rides alongside it as a `requested_model` field on those same payloads (both are
 `_redact()`-ed, since the pin is caller-supplied). The single-completion
 meta (`subagent_completion_meta.single_completion_meta`, mirrored by
-`website/src/pages/chat/subagentCompletion.ts`) additionally carries `requestedModel`
+`website/src/lib/subagentCompletion.ts`) additionally carries `requestedModel`
 and `resolvedModel`. The frontend renders the resolved model as a chip beside the
 agent pill and flags a **downgrade** — an amber chip plus a persistent
 `role="status"` "Requested X, served Y" banner — when the two name different models,
@@ -5137,7 +5180,11 @@ them. The alternation placeholder the model repeats at the start of a prompt aft
 one that ended on a tool result never reaches the text, the streamed file or the
 live partial: every prompt of the run streams through `alternation_echo.drop_echo`
 ([messaging](messaging.md)). A failed write records `result_complete=False` and
-falls back to capping the streamed file in place. Every other ending -- the
+falls back to capping the streamed file in place. A flag write that a Windows
+reader holding `state.json` refuses (`PermissionError`) is retried off the loop
+for up to 5 s, since `update_state`'s rename retries
+only by count; past that it returns False and logs a WARNING naming the run
+folder, so the flag lands late or not at all. Every other ending -- the
 tail's, the turn-limit and escalation bails, the deadline, a cancel, a raised
 error, a reap -- caps the streamed file in place (`cap_result_file`) and records
 `result_complete=False` in the same worker, once, from `_run`'s `finally` before

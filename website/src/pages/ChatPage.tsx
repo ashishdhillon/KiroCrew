@@ -102,7 +102,7 @@ import { allToolCallsReturned, transcriptActivityKey, turnSentHere } from './cha
 import { TOGGLE_RECT } from './chat/SessionFlyout'
 
 
-import type { ParsedSubagentCompletion } from './chat/subagentCompletion'
+import type { ParsedSubagentCompletion } from '../lib/subagentCompletion'
 import { sessionTitleRoster } from '../utils/sessionRoster'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
@@ -1256,6 +1256,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            // The single-chat surface's own sign-in rule (transcriptRendering).
+            noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}
             onCollapse={(slot, anchorTs, anchorMid, gesture) => {
               // A session reference the user may be told about (split-pane

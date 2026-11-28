@@ -260,7 +260,12 @@ connection-error/disconnected overlay each render a `.host-drag-strip` across th
 top (clipped clear of the Windows/Linux caption controls) to keep the window
 draggable while a pane is connecting or has failed. The injected no-drag rule
 leaves the `InstanceTabBar` switcher, Retry and ErrorNotice clickable under the
-strip.
+strip. On Windows both this overlay strip and the per-pane gap strips stop at the
+zoom-aware `--mc-win-drag-reserve` the main process pushes onto `<html>`, read
+through `winDragReservePx()` (`lib/electron.ts`, falling back to
+`WIN_CAPTION_OVERLAY_WIDTH`, 138px, until a value arrives). The caption buttons are
+fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; a
+`MutationObserver` on `<html>`'s style re-renders the strips on each zoom step.
 
 ---
 
@@ -4192,7 +4197,12 @@ is what tells two dashboard ports apart. After a chained forward comes up, the h
 reads the far end's id: equal to its own, or to any ancestor's, and the forward is
 torn down and the connect refused. Ids are compared, never `ssh_host` strings -- one
 machine answers to many spellings, so a string comparison would refuse unrelated
-crews and still admit real loops. The file is a READONLY sandbox leaf (`sandbox._CREW_READONLY_LEAVES`; the Linux spawn
+crews and still admit real loops. The refused status carries
+`error_code = "chain_cycle"`. The row is already stored by then, because the check
+needs the hop open, and a loop never connects on a retry, so the hub dashboard
+removes the row its own announcement adoption just added when its connect answers
+that code, and relays the reason to the pane. A connect that fails for any other
+reason keeps the row. The file is a READONLY sandbox leaf (`sandbox._CREW_READONLY_LEAVES`; the Linux spawn
 mints the real id before sealing, so the seal has a name to bind) and write-protected on
 the agent file tools, so a sandboxed process cannot write the `gateway_id` name. The
 mint itself still writes a temp file beside it in the data home, which is not sealed.
@@ -4363,8 +4373,8 @@ app "proves nothing about who it runs for".
 cleared by its own agent or lost across a restart; the opener of the turn that is
 making the call cannot be invented, and the gateway holds it for exactly the turn's
 duration. The creator arm refuses the ordinary worker cheaply (a cron's
-`send_to_session` into its own worker reaches `chat_send` as a non-app sender and is
-stamped user-sent there, so the creator is what refuses it), and the one chain it
+`send_to_session` into its own worker is not user-sent either, since `chat_send` reads
+the attested `cron:` key into `_person_send`, so both arms refuse it), and the one chain it
 cannot see, a worker whose restored attribution was cleared, is closed by the
 user-sent arm on its own: `cron_creator_admission` fences a cron to slots that still
 carry its `_created_by` (a blank one "matches no caller", `_created_by_other`), so the
