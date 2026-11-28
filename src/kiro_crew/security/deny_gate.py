@@ -37,7 +37,7 @@ from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
-from .shell_commands import sharing_views
+from .shell_commands import heredoc_text_spans, sharing_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -523,6 +523,40 @@ def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     return hit
 
 
+def _windows_line_ends(text: str) -> str:
+    """*text* with each here-document body blanked and a blank after each backslash that
+    escapes a newline outside single quotes: PowerShell and cmd end a statement there, where
+    bash joins the lines, and have no here-document (the joined reading reads each body)."""
+    parts: "list[str]" = []
+    at = 0
+    for start, end in sorted(heredoc_text_spans(text)):  # a nested body lies in its outer one
+        start = max(at, start)
+        parts += [text[at:start], "".join(c if c == "\n" else " " for c in text[start:end])]
+        at = max(at, end)
+    return "".join(
+        "\\ \n" if step.text == "\\\n" and step.state != 1 else step.text
+        for step in _submodule("shell_normalizer")._iter_shell_chars("".join(parts) + text[at:])
+    )
+
+
+def _windows_ssh_self_hit(
+    lower: str, raw_text: str, floor_enabled: "set[str] | None"
+) -> "tuple[str, str] | None":
+    """The ssh-to-self floor's hit on the submitted command read by :func:`_windows_line_ends`,
+    on Windows only. A command another program runs (a git ``core.sshCommand`` the
+    dispatcher re-enters) is not read so: a POSIX shell runs it and joins its lines."""
+    from kiro_crew import platform_compat
+
+    pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
+    if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
+        return None
+    lines = _windows_line_ends(lower) if platform_compat.IS_WINDOWS and "\\\n" in lower else lower
+    reaches = _submodule("argv_floor")._reaches_self_over_ssh
+    if lines != lower and reaches(lines, raw_text=_windows_line_ends(raw_text)):
+        return "sandbox-escape-ssh-self", pattern
+    return None
+
+
 def _self_protection_floor_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str | None] | None":
@@ -926,6 +960,8 @@ def is_denied(
     # if its catalog row is still in the effective set, so an operator-disabled
     # rule stays disabled (``_self_protection_floor_hit``).
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
+    if floor_hit is None:
+        floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
         # The kill floor derives its matched target's offsets so the diagnostic
