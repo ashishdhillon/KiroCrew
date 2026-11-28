@@ -26,6 +26,12 @@ export interface CrewmateHarnessReadout {
   harness: string
   source: 'legacy' | 'settings' | 'fallback'
   settings_harness: string
+  /** Bots with no pin that their own settings keep on KAS, by name. Absent from an older gateway. */
+  kept_on_kas?: string[]
+  /** Whether some Bot, pinned or not, runs on KAS and so needs the Kiro sign-in. Absent from an older gateway. */
+  bots_on_kas?: boolean
+  /** Whether those Bots cannot start for want of Kiro Crew's sign-in, as the gateway decides it for a new chat; false when unknown. Absent from an older gateway. */
+  bots_need_sign_in?: boolean
 }
 
 /**

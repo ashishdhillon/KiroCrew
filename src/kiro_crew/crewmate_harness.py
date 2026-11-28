@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -266,22 +267,50 @@ def kas_runs_here(config: Any) -> bool:
     agent = getattr(config, "agent", None)
     if getattr(agent, "acp_backend", "") == kas:
         return True
+    return bots_run_on_kas(config)
+
+
+def bots_run_on_kas(config: Any) -> bool:
+    """Whether some Bot here runs on KAS, and so needs the Kiro sign-in.
+
+    :func:`kas_runs_here` without the main harness: a Bot with no pin while the Bot
+    harness loads as KAS or its worker spec moves it there, or a Bot pin that runs
+    on KAS. On the event loop it reads the held worker-spec answer; off it, the
+    Bot's file (:func:`worker_spec_kas_detail`). The Agent Harness readout asks
+    the same question through :func:`kas_bot_route_pins`.
+    """
+    return any(True for _ in _kas_bot_route_pins(config))
+
+
+def kas_bot_route_pins(config: Any) -> set[str]:
+    """The pins KAS's route rule 2 judges the Bots on KAS by (:func:`route_pin`).
+
+    One per Bot that :func:`bots_run_on_kas` counts: its pin as stored, ``""`` for
+    none. Blocking off the event loop, as :func:`bots_run_on_kas` is.
+    """
+    return set(_kas_bot_route_pins(config))
+
+
+def _kas_bot_route_pins(config: Any) -> Iterator[str]:
+    kas = _backends.ACP_BACKEND_KAS
+    if kas not in _backends.selectable_backends():
+        return
     # The Bot harness is only a harness something runs on once a Bot inherits it:
     # it loads as KAS on a Kiro CLI gateway with no Bots at all.
+    agent = getattr(config, "agent", None)
     bots_inherit_kas = getattr(agent, "member_acp_backend", "") == kas
     for crew in list(getattr(config, "agents", {}) or {}):
         pin = crewmate_pin_for(config, str(crew))
         if pin is None:
             if bots_inherit_kas or worker_spec_forces_kas(config, str(crew)):
-                return True
+                yield ""
             continue
         try:
             runtime = pin.resolve()
         except CrewmateHarnessUnavailable:
             continue
         if runtime == kas or bots_cannot_run_on(runtime):
-            return True
-    return False
+            yield pin.stored
 
 
 def kiro_cli_runs_anywhere(config: Any) -> bool:
@@ -489,6 +518,19 @@ def inherited_falls_back(config: Any, crew: str | None) -> bool:
     if fields:
         _note_worker_spec_fallback(str(crew), _inherited_backend(config), fields)
     return bool(fields)
+
+
+def bots_kept_on_kas(config: Any) -> list[str]:
+    """The Bots with no pin that their own settings keep on KAS, by name. Blocking.
+
+    :func:`inherited_falls_back` for each: the Bots the bell names one by one
+    (``crewmate_harness_notice``). Empty while the Bot harness is KAS anyway.
+    """
+    return [
+        str(crew)
+        for crew in sorted(getattr(config, "agents", {}) or {})
+        if inherited_falls_back(config, str(crew))
+    ]
 
 
 def worker_spec_forces_kas(config: Any, crew: str) -> bool:

@@ -485,6 +485,17 @@ class TestBundleRouteLacksSignIn:
         monkeypatch.setattr(kas_route, "resolve_kas_route", lambda **k: route)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is expected
 
+    @pytest.mark.parametrize("pin", ["", "kas"])
+    def test_a_bot_pin_is_judged_as_its_start_judges_it(self, tmp_path, monkeypatch, pin):
+        """Rule 2 routes a Bot's start by its own pin, so the same pin is asked."""
+        asked: list[str] = []
+        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: asked.append(k["pin"]) or kas_route.RELAY
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path, pin=pin) is False
+        assert asked == [pin]
+
     def test_an_unreadable_store_answers_false(self, tmp_path, monkeypatch):
         def _broken(**kwargs):
             raise OSError("store unreadable")
