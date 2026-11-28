@@ -185,6 +185,27 @@ async def test_edit_resend_denies_an_app_that_does_not_own_the_slot(state) -> No
 
 
 @pytest.mark.asyncio
+async def test_app_edit_resend_keeps_its_actor_but_requests_a_chime(state) -> None:
+    """The app relays a person's edit, so only its sound provenance is manual."""
+    slot = state.get_or_create_slot("s1")
+    slot._app = "some-app"
+    slot.append("user", "first")
+    slot.append("assistant", "answer")
+    slot.drain()
+    run = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run):
+        resp = await api_chat_slot_edit_resend(
+            _app_request(state, "s1", "some-app", {"index": 0, "content": "edited"})
+        )
+        assert resp.status == 200, resp.text
+        await slot.task
+
+    assert run.await_args.kwargs["_turn_actor"] == "app"
+    assert run.await_args.kwargs["_sound_automation"] is False
+
+
+@pytest.mark.asyncio
 async def test_edit_resend_denies_an_app_reaching_a_channel_linked_session(state) -> None:
     """Owning the slot is not owning the session it is linked to.
 

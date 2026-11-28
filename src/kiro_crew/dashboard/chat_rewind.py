@@ -498,6 +498,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".
                     _turn_actor="app" if request_app else "",
+                    # The authenticated app relays this person's edit-and-resend.
+                    # Sound only: keep the app actor and its authority unchanged.
+                    _sound_automation=False,
                 )
                 return
             # Rewind rejected. A send diverted to the queue by this

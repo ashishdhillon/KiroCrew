@@ -369,6 +369,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
                 _turn_actor="app" if request.get("app", "") else "",
+                # The authenticated app relays this person's Regenerate action.
+                # Sound only: keep the app actor and its authority unchanged.
+                _sound_automation=False,
                 # The request row itself, not the turn's newest-row guess: the
                 # previous reply now stays in the window, so a later steer,
                 # inject or subagent row can sit after the request, and a cold
@@ -868,6 +871,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".
                     _turn_actor="app" if request_app else "",
+                    # The authenticated app relays this person's edit-and-resend.
+                    # Sound only: keep the app actor and its authority unchanged.
+                    _sound_automation=False,
                 )
                 return
             # Edit rejected. A send diverted to the queue by this reservation
