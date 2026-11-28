@@ -132,6 +132,33 @@ def is_ssm_session() -> bool:
     return False
 
 
+def remote_tunnel_lines(
+    port: int, *, server: str | None, hostname: str | None, session_manager: bool
+) -> list[str]:
+    """Return how to forward *port* to a laptop: the tunnel command, then hints.
+
+    The tunnel target is *server* (a routable SSH server address) when known,
+    else a placeholder. With no *server*, the machine's own *hostname* follows
+    as a hint, not a target: it is often the name the user typed (a VPN-reached
+    box with a resolvable FQDN), but on a cloud VM it is a private name a laptop
+    cannot resolve. A *session_manager* shell also gets the port-forward
+    document. The dashboard boot line and ``kirocrew doctor`` both print these.
+    """
+    placeholder = "<the host you reach this box on>" if session_manager else "<the host you ssh to>"
+    lines = [f"ssh -NL {port}:localhost:{port} {server or placeholder}"]
+    if server is None and hostname and hostname != "localhost":
+        lines.append(f"(this machine calls itself {hostname})")
+    if session_manager:
+        # The port-forward document name is owned by the cloud SSM module.
+        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
+
+        lines.append(
+            f"or Session Manager: {_PORT_FORWARD_DOC} "
+            f"(localPortNumber={port}, portNumber={port})"
+        )
+    return lines
+
+
 #: Ceiling on the startup hostname lookup. The hint it feeds is cosmetic; the
 #: gateway's event loop is not.
 HOSTNAME_RESOLVE_TIMEOUT_SECS = 2.0
@@ -626,12 +653,8 @@ def format_dashboard_urls(
     _is_remote = _is_ssh or _is_ssm
 
     if _is_ssm and not _is_ssh:
-        # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
-        # user may have no SSH access at all). Point at the localhost link plus
-        # both ways to forward the port. The port-forward document name is owned
-        # by the cloud SSM module; import it rather than spelling it here.
-        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
-
+        # No SSH session here (the SSM user may have no SSH access at all), so
+        # point at the localhost link plus both ways to forward the port.
         if has_custom_host:
             # A configured dashboard.url or non-loopback host is reachable
             # directly, so keep the working URL main printed; the forward hint
@@ -642,36 +665,24 @@ def format_dashboard_urls(
                 "Dashboard: forward the port to your laptop, then open",
                 f"           http://localhost:{port}{_qs}",
             ]
-        lines += [
-            f"Forward:   ssh -NL {port}:localhost:{port} <the host you reach this box on>",
-        ]
-        # main's Remote line named the machine; keep it as a hint, not a target.
-        mh_ssm = machine_hostname()
-        if mh_ssm and mh_ssm != "localhost":
-            lines.append(f"           (this machine calls itself {mh_ssm})")
-        lines += [
-            (
-                f"           or Session Manager: {_PORT_FORWARD_DOC} "
-                f"(localPortNumber={port}, portNumber={port})"
-            ),
-            "           see docs/guides/cloud-instance-ssm-vs-ssh.md",
-        ]
+        tunnel = remote_tunnel_lines(
+            port, server=None, hostname=machine_hostname(), session_manager=True
+        )
+        lines.append(f"Forward:   {tunnel[0]}")
+        lines += [f"           {line}" for line in tunnel[1:]]
+        lines.append("           see docs/guides/cloud-instance-ssm-vs-ssh.md")
     elif _is_ssh:
         # Prefer the address the client actually connected to; the box's own
         # gethostname() is a private name the laptop usually cannot resolve.
         server = ssh_server_address()
-        host = server or "<the host you ssh to>"
-        lines = [
-            f"Dashboard: ssh -NL {port}:localhost:{port} {host}",
-        ]
-        if server is None:
-            # The reachable address is unknown (private server address, or only
-            # SSH_CLIENT set). The machine's own name is often the one the user
-            # typed -- a VPN-reached box with a resolvable FQDN -- so show it as
-            # a hint beside the placeholder without offering it as the target.
-            mh = machine_hostname()
-            if mh:
-                lines.append(f"           (this machine calls itself {mh})")
+        tunnel = remote_tunnel_lines(
+            port,
+            server=server,
+            hostname=machine_hostname() if server is None else None,
+            session_manager=False,
+        )
+        lines = [f"Dashboard: {tunnel[0]}"]
+        lines += [f"           {line}" for line in tunnel[1:]]
         lines.append(f"           then open http://localhost:{port}{_qs}")
     else:
         lines = ["Dashboard:", f"   {authed_url}"]
