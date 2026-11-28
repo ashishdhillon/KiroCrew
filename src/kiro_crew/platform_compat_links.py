@@ -211,10 +211,35 @@ def first_linked_ancestor(path: str | os.PathLike) -> str | None:
 
     The leaf is deliberately excluded -- pair this with
     :func:`is_link_or_junction` on the path itself.
+
+    Inside :func:`kiro_crew.link_screen_memo.ancestor_link_memo` each
+    ancestor's answer is kept for the rest of that block, so paths sharing
+    parents test each parent once; the walk order and the first-hit stop are
+    the same.
     """
+    # Deferred: a module-level import binds a new name here, and the
+    # platform_compat facade forwards every name of this owner from a pinned set.
+    from kiro_crew.link_screen_memo import active_memo, keep_pinned
+
+    memo = active_memo()
     for ancestor in reversed(pathlib.Path(os.fspath(path)).parents):
-        if is_link_or_junction(ancestor):
-            return str(ancestor)
+        key = str(ancestor)
+        if memo is not None and IS_WINDOWS and key not in memo:
+            # Windows keeps an answer only for an ancestor pinned first, which can then
+            # not be swapped for a link until the block ends; the pin never follows one.
+            try:
+                keep_pinned(pin_directory(ancestor, links_only=True))
+            except (OSError, ValueError):
+                pass
+            else:
+                memo[key] = is_link_or_junction(ancestor)
+        linked = None if memo is None else memo.get(key)
+        if linked is None:
+            linked = is_link_or_junction(ancestor)
+            if memo is not None and (linked or not IS_WINDOWS):
+                memo[key] = linked
+        if linked:
+            return key
     return None
 
 
