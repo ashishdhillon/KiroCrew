@@ -1024,6 +1024,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
         _finding_store_suffix,
+        _import_skip_hint,
         _interactive_terminal,
         _markdown_memory_store,
         _memory_backup_cmd,
